@@ -1,6 +1,6 @@
-# Deploy the plugin
+# Put it in the plugin pool
 
-- **Deploy Plugin to Plugins Folder** copies the manifest and Lua files to the console software's plugins folder.
-- **Deploy and Reload on Console** also re-imports it into a plugin pool slot (set `ma3.deployAndRun.slot`).
-- **Export Plugin to USB Stick** writes the files where a real console reads them.
-- **Bump Version and Package Plugin** makes a zip to share.
+- **Send Plugin to Console and Start It** imports the plugin into a pool slot. It asks for the number once. Pick an empty one: whatever is there is replaced.
+- **Export Plugin to USB Stick** puts the files where a real console looks for them, and gives you the line to import it.
+
+Want every save to update the console? Turn on `ma3.deployOnSave` and `ma3.deployOnSaveReload` in the settings.

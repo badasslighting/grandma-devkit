@@ -7,6 +7,7 @@ const ux = require('../lib/ux');
 
 const pkg = require('../package.json');
 const contrib = pkg.contributes;
+const settings = Object.assign({}, ...contrib.configuration.map((g) => g.properties)); // the settings page is split into sections
 const commands = new Set(contrib.commands.map((c) => c.command));
 
 test('every command the palette rules, the connection menu and the Variables menu name exists', () => {
@@ -19,7 +20,8 @@ test('the connection menu fits the console and the state', () => {
   const labels = (t, r) => ux.connectItems(t, r).map((i) => i.command);
   assert.ok(labels('ma2', false).includes('ma3.installBridge') && labels('ma2', false).includes('ma3.telnet.setPassword'));
   assert.ok(!labels('ma2', false).includes('ma3.osc.setup'), 'OSC is grandMA3 only');
-  assert.ok(labels('ma3', false).includes('ma3.osc.setup') && !labels('ma3', false).includes('ma3.telnet.setPassword'));
+  assert.ok(!labels('ma3', false).includes('ma3.osc.setup'), 'switching OSC on needs the bridge, so it is not offered before');
+  assert.ok(labels('ma3', true).includes('ma3.osc.setup') && !labels('ma3', false).includes('ma3.telnet.setPassword'));
   assert.ok(labels('ma3', true).includes('ma3.runOnConsole') && !labels('ma3', true).includes('ma3.installBridge'), 'once connected, offer running code, not installing');
   assert.match(ux.statusText('ma2', true), /grandMA2/);
   assert.match(ux.statusText('ma3', false), /debug-disconnect.*grandMA3/);
@@ -36,7 +38,7 @@ test('console-specific commands are hidden for the other console, and the variab
   const views = Object.fromEntries(contrib.views.explorer.map((v) => [v.id, v.when]));
   assert.equal(views['ma3.vars'], 'config.ma3.vars.enabled');
   assert.equal(views['ma3.varbank'], 'config.ma3.vars.enabled');
-  assert.equal(contrib.configuration.properties['ma3.vars.enabled'].default, true);
+  assert.equal(settings['ma3.vars.enabled'].default, true);
 });
 
 test('the walkthrough points at real commands and real files', () => {
@@ -89,7 +91,7 @@ test('palette: how many commands each context lists (hidden-by-rule commands rem
 });
 
 test('hot reload: ma3.deployOnSaveReload is off by default and sits next to deployOnSave', () => {
-  const props = contrib.configuration.properties;
+  const props = settings;
   assert.strictEqual(props['ma3.deployOnSaveReload'].default, false);
   const keys = Object.keys(props);
   assert.strictEqual(keys.indexOf('ma3.deployOnSaveReload'), keys.indexOf('ma3.deployOnSave') + 1);
@@ -109,7 +111,7 @@ test('workspaceShow: object numbers and names a project already uses, for comple
 });
 
 test('no setting name is also the parent of another (VS Code cannot read ma3.a.b when ma3.a is a value)', () => {
-  const keys = Object.keys(contrib.configuration.properties);
+  const keys = Object.keys(settings);
   for (const k of keys) {
     const child = keys.find((o) => o.startsWith(k + '.'));
     assert.ok(!child, `${k} is both a setting and the parent of ${child}`);

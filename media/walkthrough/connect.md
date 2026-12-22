@@ -1,10 +1,9 @@
-# Connect to your console
+# Connect to onPC
 
-Running code on the console needs a small helper plugin, the **LuaBridge**. Click the status bar item (it says `grandMA3` or `grandMA2`) and choose **Install the LuaBridge plugin**.
+VS Code talks to the console through a small helper plugin, the **LuaBridge**. The Connect page copies it for you and shows two lines to paste into the console's command line: one imports it, one starts it.
 
-| Console | What you do |
-| --- | --- |
-| grandMA3 onPC or console | Install the LuaBridge, then switch on OSC command input (the menu offers both). |
-| grandMA2 onPC | Switch on Telnet (the remote command line) on the console, then install the LuaBridge. |
+- It works with **onPC on this computer**. For a real console, copy the plugin to a USB stick.
+- Use an empty or test show.
+- Loading a show stops the LuaBridge. Paste the second line again to restart it.
 
-When the status bar shows a check mark, the bridge is running. Without a console you can still write code, use completion and run the checks.
+The bar at the bottom of VS Code shows a check mark while you are connected.

@@ -261,8 +261,8 @@ testMa2('grandMA2 Telnet: Install LuaBridge copies the plugin, imports it, and t
   assert.strictEqual(started, true, 'bridge heartbeat after install');
   const { doc } = await openLua('ma2run.lua', 'return gma.show.getvar("VERSION")\n');
   await vscode.commands.executeCommand('ma3.runOnConsole');
-  const text = await until(() => (/returns: .*3\.\d+/.test(outputText()) ? outputText() : ''), 'ma2 run output with the version', 15000);
-  assert.match(text, /returns: .*3\.\d+/);
+  const text = await until(() => (/Returned: .*3\.\d+/.test(outputText()) ? outputText() : ''), 'ma2 run output with the version', 15000);
+  assert.match(text, /Returned: .*3\.\d+/);
   assert.deepStrictEqual(runDiags(doc), []);
 });
 
@@ -682,10 +682,10 @@ testMa3('LuaBridge Status reports the live heartbeat', async () => {
 testMa3('Run File on Console prints returns and output, no error markers', async () => {
   const { doc } = await openLua('ok.lua', 'Printf("ui-test-hello")\nreturn 6*7\n');
   await vscode.commands.executeCommand('ma3.runOnConsole');
-  // Wait for this run's own output: the channel also holds earlier runs' cpu_ms lines.
-  const text = await until(() => (/returns: 42/.test(outputText()) ? outputText() : ''), 'output channel text');
+  // Wait for this run's own output: the channel also holds earlier runs' lines.
+  const text = await until(() => (/Returned: 42/.test(outputText()) ? outputText() : ''), 'output channel text');
   assert.match(text, /ui-test-hello/);
-  assert.match(text, /returns: 42/);
+  assert.match(text, /Returned: 42/);
   assert.strictEqual(runDiags(doc).length, 0);
 });
 
@@ -695,7 +695,7 @@ testMa3('Run File on Console marks the failing line', async () => {
   const diags = await until(() => (runDiags(doc).length ? runDiags(doc) : null), 'error diagnostic');
   assert.strictEqual(diags[0].range.start.line, 2);
   assert.match(diags[0].message, /nil value/);
-  await until(() => /error: bridge:3:/.test(outputText()), 'error text in output channel');
+  await until(() => /Error on line 3:/.test(outputText()), 'error text in output channel');
 });
 
 testMa3('Run Selection offsets the error line and runs only the selection', async () => {
@@ -719,11 +719,11 @@ testMa3('A clean re-run clears the earlier error marker', async () => {
 testMa3('Clear Globals drops a global set by an earlier run', async () => {
   await openLua('g1.lua', 'UI_TEST_GLOBAL = 99\nreturn UI_TEST_GLOBAL\n');
   await vscode.commands.executeCommand('ma3.runOnConsole');
-  await until(() => /returns: 99/.test(outputText()), 'first run');
+  await until(() => /Returned: 99/.test(outputText()), 'first run');
   await vscode.commands.executeCommand('ma3.bridgeReset');
   await openLua('g2.lua', 'return tostring(UI_TEST_GLOBAL)\n');
   await vscode.commands.executeCommand('ma3.runOnConsole');
-  await until(() => /returns: .*nil/.test(outputText()), 'global cleared');
+  await until(() => /Returned: .*nil/.test(outputText()), 'global cleared');
 });
 
 test('Pointing at an empty bridge folder shows a not-running error, writes no request', async () => {
@@ -765,7 +765,7 @@ async function visual() {
   await vscode.extensions.getExtension('badasslighting.grandma-devkit').activate();
   await openLua('ok.lua', 'Printf("ui-test-hello")\nreturn 6*7\n');
   await vscode.commands.executeCommand('ma3.runOnConsole');
-  await until(() => /cpu_ms/.test(outputText()), 'output');
+  await until(() => /Finished in/.test(outputText()), 'output');
   await shot('1-run-ok');
   const { doc } = await openLua('bad.lua', 'local a = 1\nlocal b = nil\nreturn b.x\n');
   await vscode.commands.executeCommand('ma3.runOnConsole');
