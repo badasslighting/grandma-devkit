@@ -133,7 +133,7 @@ host('the import command fits the console', {}, async (h) => {
   assert.equal(h.log.clipboard, 'Import "Two" At Plugin 4 /o /nc');
 });
 
-host('release: lists what to look at, sets one version, zips with the README', { answers: { 'before releasing': 'Release Anyway', 'Version for this release': 'minor', 'How should the Lua': 'Readable' } }, async (h) => {
+host('release: lists what to look at, sets one version, zips with the README', { answers: { 'before releasing': 'Release Anyway', 'Version for this release': 'minor' } }, async (h) => {
   await h.run('ma3.newPlugin', 'Rel');
   const dir = path.join(h.ws, 'Rel');
   await h.open(path.join(dir, 'Rel.lua'), 'local VERSION = "0.1.0"\n-- TODO tidy\nreturn function() Printf(VERSION) end\n');
@@ -156,15 +156,6 @@ host('release: saying no, or versions that disagree, changes nothing', {}, async
   assert.match(h.said(/Not released/).msg, /manifest says 0\.1\.0, Rel\.lua says 9\.0\.0/);
   assert.ok(!fs.existsSync(path.join(dir, 'dist')));
   assert.match(fs.readFileSync(path.join(dir, 'Rel.xml'), 'utf8'), /Version="0\.1\.0"/);
-});
-
-host('release: a protected plugin still runs', {}, async (h, t) => {
-  if (!haveLua) return;
-  await h.run('ma3.newPlugin', 'Pro');
-  connect(h, t);
-  const out = await h.run('ma3.packagePlugin', { part: 'patch', protect: true, yes: true });
-  assert.ok(out, JSON.stringify(h.log.popups));
-  assert.match(fs.readFileSync(path.join(h.ws, 'Pro', 'Pro.lua'), 'utf8'), /Printf\("Pro started"\)/, 'the source stays readable');
 });
 
 host('Start Here: every row runs a real command and the beer link opens', {}, async (h) => {

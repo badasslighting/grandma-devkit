@@ -5,8 +5,6 @@ const { ask, haveLua } = require('./fakeConsole');
 const { buildPluginRunLua, longString } = require('../lib/pluginRun');
 const { formatRun, locate, explain } = require('../lib/friendly');
 const { STARTERS } = require('../lib/starters');
-const { splitSettings, compileLua, wrapCompiled } = require('../lib/protect');
-const { unquote } = require('../lib/objectTree');
 const { lintRules } = require('../lib/rules');
 const { findBlockingLoops } = require('../lib/lint');
 const { buildIndex } = require('../lib/apiModel');
@@ -83,16 +81,4 @@ test('starters: every one runs, passes the checks and ends with its main functio
       assert.ok(r.output.length, `${target} ${s.id} shows something`);
     }
   }
-});
-
-test('real Lua: a protected file loads and runs, keeps its settings readable and carries the version', lua, () => {
-  const src = 'select(3, ...).Settings = { size = 3 }\n-- ==== END OF SETTINGS ====\nlocal _, _, shared = ...\nreturn function() Printf("size %d", shared.Settings.size) end\n';
-  const { header, code } = splitSettings(src);
-  const r = ask(compileLua('Demo.lua', code));
-  assert.ok(r.ok, r.error);
-  const text = wrapCompiled({ name: 'Demo', version: '1.2.0', file: 'Demo.lua', header, hex: unquote(r.returns[0]) });
-  assert.match(text, /^-- Demo 1\.2\.0\nselect\(3, \.\.\.\)\.Settings/);
-  assert.doesNotMatch(text, /size %d/);
-  assert.deepStrictEqual(ask(plugin(text)).output, ['size 3']);
-  assert.throws(() => splitSettings('local SIZE = 3\n-- END OF SETTINGS\nreturn SIZE'), /cannot see it/);
 });

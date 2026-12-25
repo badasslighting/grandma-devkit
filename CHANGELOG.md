@@ -11,7 +11,7 @@ Easier for people writing their first plugin, and a proper way to release one.
 - **Errors in plain words**: the output panel says what the common Lua errors mean and what to check.
 - **Starter plugins**: blank, ask a question, go through the selected fixtures (grandMA3) or ask for a number (grandMA2), with comments.
 - **Create Manifest for This Lua File** makes a plugin out of a Lua file you already have.
-- **Release Plugin** replaces Bump Version and Package Plugin: it lists problems first, sets one version everywhere, puts it in the zip and folder name, and adds your README, licence and changelog. On grandMA3 it can make a protected release, compiled by onPC.
+- **Release Plugin** replaces Bump Version and Package Plugin: it lists problems first, sets one version everywhere, puts it in the zip and folder name, and adds your README, licence and changelog.
 - **Send Plugin to Console and Start It** (was Deploy and Reload) asks for the pool number once per plugin instead of pointing at a setting.
 - New check (grandMA3): a `Label` without a name, or with a command word or a bare variable as its name, opens a dialog on the console that stops all Lua until someone closes it.
 - Messages that stopped at "open a folder" or "no manifest" now have a button that fixes it.

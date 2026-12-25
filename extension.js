@@ -26,7 +26,6 @@ const uxFeatures = require('./lib/ux');
 const { macroKind, toRaw } = require('./lib/macroFiles');
 const objectUsages = require('./lib/objectUsages');
 const { zip, planRelease, leftovers, isExtra } = require('./lib/release');
-const { splitSettings, compileLua, wrapCompiled } = require('./lib/protect');
 const { buildPluginRunLua, TOTAL_S } = require('./lib/pluginRun');
 const { formatRun, locate, explain } = require('./lib/friendly');
 const { bridgeCommands, connectHtml } = require('./lib/connectPanel');
@@ -840,7 +839,7 @@ function activate(context) {
   );
 
   // ---- release: check a plugin, set one version everywhere, zip it for sharing
-  // opts (or a plain part name): {part, protect, yes} answer the questions up front.
+  // opts (or a plain part name): {part, yes} answer the questions up front.
   context.subscriptions.push(
     vscode.commands.registerCommand('ma3.packagePlugin', async (opts = {}) => {
       if (typeof opts === 'string') opts = { part: opts };
@@ -894,32 +893,7 @@ function activate(context) {
         if (!part) return null;
         const rel = plan(part);
 
-        // 3. Readable or compiled Lua (grandMA3 only).
-        const compiled = {};
-        let protect = opts.protect;
-        if (!ma2 && protect === undefined && !opts.part) {
-          const kind = await vscode.window.showQuickPick(
-            [
-              { label: 'Readable', detail: 'People can open and learn from the Lua', protect: false },
-              { label: 'Protected', detail: 'The Lua is compiled on the connected grandMA3 onPC. Lines above "-- END OF SETTINGS" stay readable. Test the zip before you share it.', protect: true },
-            ],
-            { title: `Release ${name} ${rel.version}`, placeHolder: 'How should the Lua be shared?' }
-          );
-          if (!kind) return null;
-          protect = kind.protect;
-        }
-        if (protect && !ma2) {
-          const bdir = bridgeDirFor('ma3');
-          if (!bridge.status(bdir).running) return offerConnect('A protected release is compiled by the console, and grandMA3 is not connected.');
-          for (const f of rel.sources) {
-            const { header, code } = splitSettings(f.text);
-            const r = await bridge.run(bdir, compileLua(f.name, code), 10);
-            if (!r.ok) throw new Error(`${f.name}: ${locate(r.error).message}`);
-            compiled[f.name] = wrapCompiled({ name, version: rel.version, file: f.name, header, hex: unquote((r.returns || [])[0] || '') });
-          }
-        }
-
-        // 4. Write: the zip first, then the new version into the plugin's own files.
+        // 3. Write: the zip first, then the new version into the plugin's own files.
         const dist = path.join(dir, 'dist');
         fs.mkdirSync(dist, { recursive: true });
         const out = path.join(dist, rel.zipName);
@@ -931,11 +905,11 @@ function activate(context) {
           const again = await vscode.window.showWarningMessage(`${rel.zipName} already exists. Replace it?`, { modal: true, detail: 'If you already shared that version, pick a new number instead.' }, 'Replace');
           if (again !== 'Replace') return null;
         }
-        const entries = rel.entries(compiled);
+        const entries = rel.entries();
         fs.writeFileSync(out, zip(entries));
         if (rel.xmlChanged) fs.writeFileSync(manifest, rel.xml);
         rel.sources.forEach((f, i) => f.changed && fs.writeFileSync(files[i].path, f.text));
-        vscode.window.showInformationMessage(`${name} ${rel.version} is ready: ${rel.zipName} (${entries.length} files${protect && !ma2 ? ', protected' : ''}).`, 'Show in Folder').then((pick) => {
+        vscode.window.showInformationMessage(`${name} ${rel.version} is ready: ${rel.zipName} (${entries.length} files).`, 'Show in Folder').then((pick) => {
           if (pick === 'Show in Folder') vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(out));
         });
         return out;
