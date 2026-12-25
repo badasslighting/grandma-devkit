@@ -22,11 +22,14 @@ class HTMLTextExtractor(HTMLParser):
         self._skip_depth = 0
         self._chunks = []
 
+    # A tag separates words: <td>Go</td><td>Starts</td> reads "Go Starts".
     def handle_starttag(self, tag, attrs):
+        self._chunks.append(' ')
         if tag.lower() in ('script', 'style'):
             self._skip_depth += 1
 
     def handle_endtag(self, tag):
+        self._chunks.append(' ')
         if tag.lower() in ('script', 'style') and self._skip_depth:
             self._skip_depth -= 1
 

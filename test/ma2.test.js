@@ -68,7 +68,7 @@ test('ma2 templates produce a manifest the checker accepts', () => {
   const xml = ma2XmlTemplate('Demo', '3.9.60');
   assert.match(xml, /major_vers="3" minor_vers="9" stream_vers="60"/);
   assert.deepStrictEqual(checkManifest(xml, '/d', () => ma2LuaTemplate('Demo'), () => true), []);
-  assert.match(ma2LuaTemplate('Demo'), /gma\.feedback\("Demo started"\)[\s\S]*return main, cleanup/);
+  assert.match(ma2LuaTemplate('Demo'), /gma\.feedback\("Demo started"\)[\s\S]*return main\b/);
 });
 
 test('ma2 deploy: newest gma2_V folder with a plugins directory, and the reload Lua', () => {

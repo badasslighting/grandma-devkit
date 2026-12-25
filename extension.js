@@ -6,9 +6,9 @@ const { parseHelpLua } = require('./lib/helpParser');
 const { snippetFor, hoverMarkdown, buildIndex, activeCall } = require('./lib/apiModel');
 const { findBlockingLoops } = require('./lib/lint');
 const { lintRules } = require('./lib/rules');
-const { checkManifest } = require('./lib/manifest');
+const { checkManifest, parseManifest } = require('./lib/manifest');
 const { SCHEMA, SCHEMA_MA2, schemaFor, rootOf, isMa2, contextAt, valuesFor } = require('./lib/manifestSchema');
-const { luaTemplate, xmlTemplate, ma2LuaTemplate, ma2XmlTemplate, validName } = require('./lib/templates');
+const { luaTemplate, xmlTemplate, ma2LuaTemplate, ma2XmlTemplate, validName, xmlText } = require('./lib/templates');
 const { defaultPluginsPath, defaultMa2PluginsPath, filesForManifest, findManifest, deploy, reloadLua, reloadLuaMa2, reloadCommands, importCollisions } = require('./lib/deploy');
 const { openSession, listen } = require('./lib/telnet');
 const { ma3Stubs, ma2Stubs, mergeLuarc } = require('./lib/stubs');
@@ -25,7 +25,13 @@ const varFeatures = require('./lib/varFeatures');
 const uxFeatures = require('./lib/ux');
 const { macroKind, toRaw } = require('./lib/macroFiles');
 const objectUsages = require('./lib/objectUsages');
-const { bumpVersion, zip } = require('./lib/release');
+const { zip, planRelease, leftovers, isExtra } = require('./lib/release');
+const { buildPluginRunLua, TOTAL_S } = require('./lib/pluginRun');
+const { formatRun, locate, explain } = require('./lib/friendly');
+const { bridgeCommands, connectHtml } = require('./lib/connectPanel');
+const { startItems, BEER_URL } = require('./lib/startView');
+const { STARTERS } = require('./lib/starters');
+const { unquote } = require('./lib/objectTree');
 const { stringContext, suggestKeywords, conditionSuggestions, commandHover } = require('./lib/cmdContext');
 const { listLua, parseList } = require('./lib/objectTree');
 const { offlineChildren, offlineAddressChildren, offlineMa3Path } = require('./lib/offlineTree');
@@ -666,8 +672,17 @@ function activate(context) {
     vscode.workspace.onDidCloseTextDocument((d) => diagnostics.delete(d.uri))
   );
 
+  // The way forward when a command needs a plugin and none is open.
+  const needPlugin = () => {
+    const file = vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.fileName;
+    if (file && /\.lua$/i.test(file)) return offerManifest(file);
+    vscode.window.showWarningMessage('Open one of your plugin files first (.lua or .xml).', 'New Plugin').then((pick) => {
+      if (pick === 'New Plugin') vscode.commands.executeCommand(lastTarget() === 'ma2' ? 'ma3.newPluginMa2' : 'ma3.newPlugin');
+    });
+  };
+
   // ---- deploy
-  // Re-imports a deployed plugin into its pool slot and starts it (the reload half of Deploy and Reload on Console).
+  // Re-imports a deployed plugin into its pool slot and starts it (the reload half of Send Plugin to Console and Start It).
   async function reloadOnConsole(manifest, slot) {
       output.show(true);
       const ma2 = manifestIsMa2(manifest);
@@ -681,28 +696,69 @@ function activate(context) {
       }
       if (!ma2 && (via === 'osc' || (via === 'auto' && !bridge.status(bridgeDirFor('ma3')).running))) {
         output.appendLine(`> reload ${path.basename(manifest)} into Plugin ${slot} (grandMA3, OSC)`);
-        return sendOsc(reloadCommands('ma3', name, slot));
+        const sent = await sendOsc(reloadCommands('ma3', name, slot));
+        if (sent) {
+          vscode.window.showInformationMessage(`${name} was sent over OSC, which gives no reply. If nothing happened on the console, connect with the LuaBridge instead.`, 'Connect...').then((pick) => {
+            if (pick === 'Connect...') vscode.commands.executeCommand('ma3.connect');
+          });
+        }
+        return sent;
       }
       output.appendLine(`> reload ${path.basename(manifest)} into Plugin ${slot}${ma2 ? ' (grandMA2)' : ''}`);
       try {
         const code = ma2 ? reloadLuaMa2(name, slot) : reloadLua(name, slot);
         const r = await bridge.run(bridgeDirFor(ma2 ? 'ma2' : 'ma3'), code, Math.max(cfg().get('bridge.timeout'), 10));
-        output.appendLine(bridge.formatResult(r));
+        output.appendLine(formatRun(r));
       } catch (err) {
-        output.appendLine(`bridge error: ${err.message}`);
+        output.appendLine(`Not sent: ${err.message}`);
         offerConnect(`Reload failed: ${err.message}`);
       }
+  }
+
+  // A Lua file without a manifest cannot be imported by the console: offer to write one.
+  function offerManifest(file) {
+    vscode.window.showWarningMessage(`${path.basename(file)} is not a plugin yet: the console needs an .xml file next to it that names it.`, 'Create It').then((pick) => {
+      if (pick === 'Create It') vscode.commands.executeCommand('ma3.createManifest', file);
+    });
+  }
+  // The pool slot a plugin goes to: the setting, else the number last given for this plugin, else ask once.
+  const slotOf = (manifest) => cfg().get('deployAndRun.slot') || (context.workspaceState.get('pluginSlots') || {})[manifest] || 0;
+  async function askSlot(manifest) {
+    const known = slotOf(manifest);
+    if (known) return known;
+    const name = path.basename(manifest, path.extname(manifest));
+    const typed = await vscode.window.showInputBox({
+      title: `Send ${name} to the console`,
+      prompt: 'Plugin pool number. Pick an empty one: whatever is there is replaced. Asked once per plugin.',
+      value: '1',
+      validateInput: (v) => (/^[1-9]\d*$/.test(v) ? null : 'Type a whole number above 0'),
+    });
+    if (!typed) return 0;
+    await context.workspaceState.update('pluginSlots', { ...(context.workspaceState.get('pluginSlots') || {}), [manifest]: Number(typed) });
+    return Number(typed);
+  }
+  async function sendToConsole(manifest) {
+    const slot = await askSlot(manifest);
+    if (slot) await reloadOnConsole(manifest, slot);
   }
 
   function deployFile(file, quiet) {
     try {
       const manifest = findManifest(file);
-      if (!manifest) throw new Error('No XML manifest in this folder names this file.');
+      if (!manifest) {
+        offerManifest(file);
+        return null;
+      }
       const ma2 = manifestIsMa2(manifest);
       const copied = deploy(manifest, ma2 ? ma2PluginsFolder() : pluginsFolder());
-      const msg = `Deployed ${copied.length} file(s) to ${path.dirname(copied[0])}`;
+      const msg = `Copied ${copied.length} file${copied.length === 1 ? '' : 's'} to ${path.dirname(copied[0])}.`;
       if (quiet) vscode.window.setStatusBarMessage(msg, 3000);
-      else vscode.window.showInformationMessage(msg);
+      else {
+        vscode.window.showInformationMessage(`${msg} The console does not load it by itself: import it into the plugin pool.`, 'Import and Start It', 'Copy Import Command').then((pick) => {
+          if (pick === 'Import and Start It') sendToConsole(manifest);
+          if (pick === 'Copy Import Command') vscode.commands.executeCommand('ma3.copyImportCommand');
+        });
+      }
       return manifest;
     } catch (err) {
       vscode.window.showErrorMessage(`Deploy failed: ${err.message}`);
@@ -712,17 +768,15 @@ function activate(context) {
   context.subscriptions.push(
     vscode.commands.registerCommand('ma3.deployAndRun', async () => {
       const file = vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.fileName;
-      if (!file) return vscode.window.showWarningMessage('Open a plugin .lua or .xml file first.');
+      if (!file) return needPlugin();
       await vscode.workspace.saveAll(false);
       const manifest = deployFile(file, true);
       if (!manifest) return;
-      const slot = cfg().get('deployAndRun.slot');
-      if (!slot) return vscode.window.showInformationMessage('Deployed. Set ma3.deployAndRun.slot to also re-import and start the plugin on the console.');
-      return reloadOnConsole(manifest, slot);
+      return sendToConsole(manifest);
     }),
     vscode.commands.registerCommand('ma3.deploy', (uri) => {
       const file = (uri && uri.fsPath) || (vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.fileName);
-      if (!file) return vscode.window.showWarningMessage('Open a plugin .lua or .xml file first.');
+      if (!file) return needPlugin();
       deployFile(file, false);
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
@@ -730,7 +784,7 @@ function activate(context) {
         try {
           const manifest = findManifest(doc.fileName) && deployFile(doc.fileName, true);
           // Hot reload: with ma3.deployOnSaveReload on, a running LuaBridge and a pool slot, the saved plugin is re-imported and started.
-          const slot = cfg().get('deployAndRun.slot');
+          const slot = manifest ? slotOf(manifest) : 0;
           if (manifest && slot && userSetting('deployOnSaveReload')) {
             const target = manifestIsMa2(manifest) ? 'ma2' : 'ma3';
             if (bridge.status(bridgeDirFor(target)).running) reloadOnConsole(manifest, slot);
@@ -748,7 +802,7 @@ function activate(context) {
     vscode.commands.registerCommand('ma3.exportToUsb', async (opts = {}) => {
       const file = vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.fileName;
       const manifest = file && findManifest(file);
-      if (!manifest) return vscode.window.showWarningMessage('Open a plugin .lua or .xml file first.');
+      if (!manifest) return needPlugin();
       await vscode.workspace.saveAll(false);
       let root = opts.root || cfg().get('usb.path');
       if (!root) {
@@ -784,89 +838,155 @@ function activate(context) {
     })
   );
 
-  // ---- bump version and zip a plugin for sharing
+  // ---- release: check a plugin, set one version everywhere, zip it for sharing
+  // opts (or a plain part name): {part, yes} answer the questions up front.
   context.subscriptions.push(
-    vscode.commands.registerCommand('ma3.packagePlugin', async (partArg) => {
+    vscode.commands.registerCommand('ma3.packagePlugin', async (opts = {}) => {
+      if (typeof opts === 'string') opts = { part: opts };
       const file = vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.fileName;
       const manifest = file && findManifest(file);
-      if (!manifest) return vscode.window.showWarningMessage('Open a plugin .lua or .xml file first.');
-      // grandMA2 manifests carry no plugin version, so there is nothing to bump.
-      const part = manifestIsMa2(manifest)
-        ? 'none'
-        : partArg ||
-          (await vscode.window.showQuickPick(['patch', 'minor', 'major', 'none'], { placeHolder: 'Bump the plugin version before packaging?' }));
-      if (!part) return;
+      if (!manifest) return needPlugin();
       try {
         await vscode.workspace.saveAll(false);
-        let xml = fs.readFileSync(manifest, 'utf8');
-        let note = '';
-        // The version becomes part of the archive file name, so it must not contain path syntax.
-        const versionOf = (text) => (/<Plugin\b[^>]*?\bVersion="([^"]*)"/.exec(text) || [])[1];
-        const assertSafeVersion = (v) => {
-          if (v && !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(v)) throw new Error('Invalid plugin version');
-        };
-        assertSafeVersion(versionOf(xml));
-        if (part !== 'none') {
-          const bumped = bumpVersion(xml, part);
-          assertSafeVersion(versionOf(bumped.xml));
-          xml = bumped.xml;
-          fs.writeFileSync(manifest, xml);
-          note = ` (version ${bumped.from} -> ${bumped.to})`;
-        }
-        const version = versionOf(xml);
+        const dir = path.dirname(manifest);
+        const ma2 = manifestIsMa2(manifest);
+        const target = ma2 ? 'ma2' : 'ma3';
         const name = path.basename(manifest, path.extname(manifest));
-        const files = filesForManifest(manifest).map((f) => {
-          if (!isPathInside(path.dirname(manifest), f)) throw new Error('Invalid file path');
-          return { name: path.basename(f), data: fs.readFileSync(f) };
-        });
-        const dist = path.join(path.dirname(manifest), 'dist');
+        const xml = fs.readFileSync(manifest, 'utf8');
+        const errors = checkManifest(xml, dir).filter((p) => p.severity === 'error');
+        if (errors.length) throw new Error(errors.map((p) => p.message).join(' '));
+        const files = filesForManifest(manifest).filter((f) => f !== manifest).map((f) => ({ name: path.basename(f), path: f, text: fs.readFileSync(f, 'utf8') }));
+        const extras = fs.readdirSync(dir).filter((f) => isExtra(f) && fs.lstatSync(path.join(dir, f)).isFile()).map((f) => ({ name: f, data: fs.readFileSync(path.join(dir, f)) }));
+
+        // 1. What would a buyer or a friend run into?
+        const notes = [];
+        for (const f of files) {
+          const found = findBlockingLoops(f.text).map((b) => ({ line: b.line, message: 'this loop never gives the console a turn, so it freezes it' }));
+          found.push(...lintRules(f.text, index.api, { target }).filter((x) => x.severity === 'warning'), ...leftovers(f.text));
+          for (const x of found) notes.push(`${f.name}:${x.line + 1}: ${x.message}`);
+        }
+        if (!extras.some((e) => /^readme/i.test(e.name))) notes.push('There is no README. A few lines on what it does and how to start it help whoever gets it.');
+        if (notes.length && !opts.yes) {
+          output.show(true);
+          output.appendLine(`> release check: ${name}`);
+          notes.forEach((n) => output.appendLine(`  ${n}`));
+          const go = await vscode.window.showWarningMessage(`${notes.length} thing${notes.length === 1 ? '' : 's'} to look at before releasing ${name}.`, { modal: true, detail: notes.slice(0, 8).join('\n') + (notes.length > 8 ? '\n... the rest is in the grandMA Devkit panel.' : '') }, 'Release Anyway');
+          if (go !== 'Release Anyway') return null;
+        }
+
+        // 2. The version. A plan per choice, so that the list shows the numbers themselves.
+        const plan = (part) => planRelease({ name, xml, manifestName: path.basename(manifest), ma2, files, extras, part });
+        const now = plan('none').version;
+        const part =
+          opts.part ||
+          ((
+            await vscode.window.showQuickPick(
+              [
+                { label: plan('patch').version, description: 'a fix', part: 'patch' },
+                { label: plan('minor').version, description: 'something new', part: 'minor' },
+                { label: plan('major').version, description: 'a big change', part: 'major' },
+                { label: now, description: 'keep the number', part: 'none' },
+              ],
+              { title: `Release ${name}`, placeHolder: `Version for this release (now ${now})` }
+            )
+          ) || {}).part;
+        if (!part) return null;
+        const rel = plan(part);
+
+        // 3. Write: the zip first, then the new version into the plugin's own files.
+        const dist = path.join(dir, 'dist');
         fs.mkdirSync(dist, { recursive: true });
-        const out = path.join(dist, `${name}${version ? `-${version}` : ''}.zip`);
-        if (!isPathInside(dist, out)) throw new Error('Invalid file path');
+        const out = path.join(dist, rel.zipName);
         // Reject symlinked output locations that would redirect the write outside the plugin folder.
-        if (!isPathInside(fs.realpathSync(path.dirname(manifest)), fs.realpathSync(dist))) throw new Error('Invalid file path');
+        if (!isPathInside(dist, out) || !isPathInside(fs.realpathSync(dir), fs.realpathSync(dist))) throw new Error('Invalid file path');
         const outStat = fs.lstatSync(out, { throwIfNoEntry: false });
         if (outStat && outStat.isSymbolicLink()) throw new Error('Invalid file path');
-        fs.writeFileSync(out, zip(files));
-        const pick = await vscode.window.showInformationMessage(`Packaged ${files.length} files${note}: ${path.basename(out)}`, 'Reveal');
-        if (pick === 'Reveal') vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(out));
+        if (outStat && !opts.yes) {
+          const again = await vscode.window.showWarningMessage(`${rel.zipName} already exists. Replace it?`, { modal: true, detail: 'If you already shared that version, pick a new number instead.' }, 'Replace');
+          if (again !== 'Replace') return null;
+        }
+        const entries = rel.entries();
+        fs.writeFileSync(out, zip(entries));
+        if (rel.xmlChanged) fs.writeFileSync(manifest, rel.xml);
+        rel.sources.forEach((f, i) => f.changed && fs.writeFileSync(files[i].path, f.text));
+        vscode.window.showInformationMessage(`${name} ${rel.version} is ready: ${rel.zipName} (${entries.length} files).`, 'Show in Folder').then((pick) => {
+          if (pick === 'Show in Folder') vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(out));
+        });
+        return out;
       } catch (err) {
-        vscode.window.showErrorMessage(`Package failed: ${err.message}`);
+        vscode.window.showErrorMessage(`Not released: ${err.message}`);
       }
     })
   );
 
   // ---- new plugin (grandMA3 or grandMA2)
-  const newPlugin = (ma2) => async (nameArg) => {
-    const name =
-      typeof nameArg === 'string'
-        ? nameArg
-        : await vscode.window.showInputBox({
-            prompt: 'Plugin name (letters, digits, _ and -; becomes the file name)',
-            validateInput: (v) => (validName(v) ? null : 'Start with a letter; use only letters, digits, _ or -.'),
-          });
+  const newPlugin = (ma2) => async (nameArg, starterId) => {
+    const given = typeof nameArg === 'string';
+    const which = ma2 ? 'grandMA2' : 'grandMA3';
+    let id = starterId || 'blank';
+    if (!given && !starterId) {
+      const pick = await vscode.window.showQuickPick(STARTERS[ma2 ? 'ma2' : 'ma3'].map((t) => ({ label: t.label, detail: t.detail, id: t.id })), { title: `New ${which} plugin (1 of 2)`, placeHolder: 'What should it start with? You can change everything later.' });
+      if (!pick) return;
+      id = pick.id;
+    }
+    const name = given
+      ? nameArg
+      : await vscode.window.showInputBox({
+          title: `New ${which} plugin (2 of 2)`,
+          prompt: 'Name of the plugin. It becomes the folder and file name.',
+          placeHolder: 'MyFirstPlugin',
+          validateInput: (v) => (validName(v) ? null : 'Start with a letter; use only letters, digits, _ or - (no spaces).'),
+        });
     if (!name) return;
     if (!validName(name)) return vscode.window.showErrorMessage(`"${name}" is not a valid plugin name.`);
-    const root = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
-    if (!root) return vscode.window.showWarningMessage('Open a folder first.');
-    const dir = vscode.Uri.joinPath(root.uri, name);
+    let root = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0] && vscode.workspace.workspaceFolders[0].uri;
+    if (!root) {
+      const picked = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, title: `Where should the ${name} folder go?`, openLabel: 'Create Here' });
+      if (!picked || !picked[0]) return;
+      root = picked[0];
+    }
+    const dir = vscode.Uri.joinPath(root, name);
     const luaUri = vscode.Uri.joinPath(dir, `${name}.lua`);
     const xmlUri = vscode.Uri.joinPath(dir, `${name}.xml`);
     try {
       await vscode.workspace.fs.stat(dir);
-      return vscode.window.showErrorMessage(`${name} already exists in this workspace.`);
+      return vscode.window.showErrorMessage(`There is already a folder called ${name} here. Pick another name.`);
     } catch (_) {
       /* does not exist: good */
     }
     const enc = new TextEncoder();
     await vscode.workspace.fs.createDirectory(dir);
-    await vscode.workspace.fs.writeFile(luaUri, enc.encode(ma2 ? ma2LuaTemplate(name) : luaTemplate(name)));
+    await vscode.workspace.fs.writeFile(luaUri, enc.encode(ma2 ? ma2LuaTemplate(name, id) : luaTemplate(name, id)));
     await vscode.workspace.fs.writeFile(xmlUri, enc.encode(ma2 ? ma2XmlTemplate(name, cfg().get('ma2.version')) : xmlTemplate(name, cfg().get('dataVersion'))));
     await vscode.window.showTextDocument(luaUri);
+    if (!given) {
+      vscode.window.showInformationMessage(`${name} is ready to edit. Run it on ${which} onPC to see it work.`, 'Run').then((pick) => {
+        if (pick === 'Run') vscode.commands.executeCommand('ma3.runOnConsole');
+      });
+    }
   };
   context.subscriptions.push(
     vscode.commands.registerCommand('ma3.newPlugin', newPlugin(false)),
-    vscode.commands.registerCommand('ma3.newPluginMa2', newPlugin(true))
+    vscode.commands.registerCommand('ma3.newPluginMa2', newPlugin(true)),
+    // The .xml a Lua file needs before the console can import it, for plugins that began as a single file.
+    vscode.commands.registerCommand('ma3.createManifest', async (fileArg) => {
+      const file = typeof fileArg === 'string' ? fileArg : vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.fileName;
+      if (!file || !/\.lua$/i.test(file) || !path.isAbsolute(file)) return vscode.window.showWarningMessage('Open and save the Lua file first.');
+      const name = path.basename(file, path.extname(file));
+      const out = path.join(path.dirname(file), `${name}.xml`);
+      const open = vscode.workspace.textDocuments.find((d) => d.fileName === file);
+      const text = open ? open.getText() : fs.readFileSync(file, 'utf8');
+      const xml = targetOfFile(text, file) === 'ma2' ? ma2XmlTemplate(xmlText(name), cfg().get('ma2.version')) : xmlTemplate(xmlText(name), cfg().get('dataVersion'));
+      try {
+        fs.writeFileSync(out, xml, { flag: 'wx' }); // never over an existing file
+      } catch (err) {
+        return vscode.window.showErrorMessage(err.code === 'EEXIST' ? `${name}.xml already exists but does not name ${path.basename(file)}. Open it and check its file name.` : `Could not write ${name}.xml: ${err.message}`);
+      }
+      manifestCache.clear();
+      const returns = /^return\b/m.test(text);
+      vscode.window.showInformationMessage(`${name}.xml created: ${path.basename(file)} is now a plugin.${returns ? '' : ' It still has to end with "return Main", where Main is the function to start.'}`);
+      return out;
+    })
   );
 
   // ---- import command helper
@@ -874,7 +994,7 @@ function activate(context) {
     vscode.commands.registerCommand('ma3.copyImportCommand', async (slotArg) => {
       const file = vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.fileName;
       const manifest = file && findManifest(file);
-      if (!manifest) return vscode.window.showWarningMessage('Open a plugin .lua or .xml file first.');
+      if (!manifest) return needPlugin();
       const lib = path.basename(manifest, path.extname(manifest));
       const slot =
         slotArg !== undefined
@@ -883,7 +1003,8 @@ function activate(context) {
       if (!slot) return;
       if (!/^\d+$/.test(slot)) return vscode.window.showErrorMessage('Plugin pool slot must be a number.');
       // The Library form creates a real plugin; plain `Import "x" At Plugin` makes an empty UserPlugin.
-      await vscode.env.clipboard.writeText(`Import Plugin Library "${lib}" At Plugin ${slot} /nc`);
+      const [command] = reloadCommands(manifestIsMa2(manifest) ? 'ma2' : 'ma3', lib, slot);
+      await vscode.env.clipboard.writeText(command);
       notify('Import command copied. Paste it into the console command line.');
     })
   );
@@ -902,16 +1023,68 @@ function activate(context) {
   };
   const runDiagnostics = vscode.languages.createDiagnosticCollection('ma3-run');
   context.subscriptions.push(output, runDiagnostics);
+  // The error on its line, with what it means.
+  function markError(uri, line, error) {
+    const message = locate(error).message;
+    const why = explain(message);
+    const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+    const range = open ? open.lineAt(Math.min(line, open.lineCount - 1)).range : new vscode.Range(line, 0, line, 200);
+    runDiagnostics.set(uri, [new vscode.Diagnostic(range, why ? `${message}\n${why}` : message, vscode.DiagnosticSeverity.Error)]);
+  }
+  // The manifest of the plugin a file belongs to, or null (also when several manifests claim it).
+  function pluginManifest(file) {
+    try {
+      const manifest = /\.(lua|xml)$/i.test(file) && !/\.test\.lua$/i.test(file) ? findManifest(file) : null;
+      return manifest && parseManifest(fs.readFileSync(manifest, 'utf8')).length ? manifest : null;
+    } catch (_) {
+      return null;
+    }
+  }
+  // Loads the plugin's Lua files as they are in the editor and starts its main function, without importing anything.
+  async function runPlugin(manifest, arg) {
+    const target = manifestIsMa2(manifest) ? 'ma2' : 'ma3';
+    const dir = bridgeDirFor(target);
+    const name = path.basename(manifest, path.extname(manifest));
+    try {
+      const plugin = parseManifest(fs.readFileSync(manifest, 'utf8'))[0];
+      filesForManifest(manifest); // refuses component paths outside the plugin folder
+      const components = plugin.components.filter((c) => c.fileName).map((c) => {
+        const file = path.join(path.dirname(manifest), c.fileName);
+        const open = vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'file' && path.resolve(d.fileName) === path.resolve(file));
+        return { name: c.name, file: path.basename(file), path: file, text: open ? open.getText() : fs.readFileSync(file, 'utf8') };
+      });
+      components.forEach((c) => runDiagnostics.delete(vscode.Uri.file(c.path)));
+      const code = buildPluginRunLua({ name: plugin.name || name, target, components, arg });
+      output.show(true);
+      output.appendLine(`> run plugin ${name}${arg ? ` "${arg}"` : ''}`);
+      const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Running ${name}. If it shows a pop-up, answer it on the console.` }, () => bridge.run(dir, code, 0, TOTAL_S + 30));
+      output.appendLine(formatRun(r));
+      if (!r.ok) {
+        const at = locate(r.error);
+        const c = components.find((x) => x.file === path.basename(at.file || ''));
+        if (c && at.line) markError(vscode.Uri.file(c.path), at.line - 1, r.error);
+      }
+      return r;
+    } catch (err) {
+      output.appendLine(`Not run: ${err.message}`);
+      if (bridge.status(dir).running) vscode.window.showErrorMessage(`Run failed: ${err.message}`);
+      else offerConnect(`Run failed: ${err.message}`);
+    }
+  }
   const bridgeDir = () => bridgeDirFor('ma3');
   // Status and reset follow the active Lua file's console, and fall back to grandMA3.
   const activeTarget = () => {
     const ed = vscode.window.activeTextEditor;
     return ed && ed.document.languageId === 'lua' ? targetOf(ed.document) : 'ma3';
   };
+  const lastTarget = () => (cfg().get('target') === 'ma2' ? 'ma2' : activeTarget());
 
   context.subscriptions.push(
+    // The whole file of a plugin: start the plugin. A selection, or a Lua file that is not part of a plugin: run that text.
     vscode.commands.registerCommand('ma3.runOnConsole', async () => {
       const editor = vscode.window.activeTextEditor;
+      const plugin = editor && editor.selection.isEmpty ? pluginManifest(editor.document.fileName) : null;
+      if (plugin) return runPlugin(plugin, '');
       if (!editor || editor.document.languageId !== 'lua') return vscode.window.showWarningMessage('Open a Lua file first.');
       const sel = editor.selection;
       const code = sel.isEmpty ? editor.document.getText() : editor.document.getText(sel);
@@ -921,22 +1094,32 @@ function activate(context) {
       output.appendLine(`> run ${path.basename(editor.document.fileName)}${sel.isEmpty ? '' : ` (lines ${sel.start.line + 1}-${sel.end.line + 1})`}`);
       try {
         const r = await bridge.run(bridgeDirFor(targetOf(editor.document)), code, cfg().get('bridge.timeout'));
-        output.appendLine(bridge.formatResult(r));
+        output.appendLine(formatRun(r, { offset }));
         const line = r.ok ? null : bridge.errorLine(r.error, offset);
-        if (line !== null) {
-          const range = editor.document.lineAt(Math.min(line, editor.document.lineCount - 1)).range;
-          runDiagnostics.set(editor.document.uri, [new vscode.Diagnostic(range, String(r.error).split('\n')[0], vscode.DiagnosticSeverity.Error)]);
-        }
+        if (line !== null) markError(editor.document.uri, line, r.error);
       } catch (err) {
-        output.appendLine(`bridge error: ${err.message}`);
+        output.appendLine(`Not run: ${err.message}`);
         offerConnect(`Run failed: ${err.message}`);
       }
+    }),
+    vscode.commands.registerCommand('ma3.runPluginWithArgument', async (argArg) => {
+      const file = vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.fileName;
+      const manifest = file && pluginManifest(file);
+      if (!manifest) return needPlugin();
+      const name = path.basename(manifest, path.extname(manifest));
+      const last = context.workspaceState.get('pluginArguments') || {};
+      const arg = typeof argArg === 'string' ? argArg : await vscode.window.showInputBox({ title: `Run ${name} with an argument`, prompt: `The text you would type after the plugin on the console: Plugin 1 "this text"`, value: last[manifest] || '' });
+      if (arg === undefined) return;
+      await context.workspaceState.update('pluginArguments', { ...last, [manifest]: arg });
+      return runPlugin(manifest, arg);
     }),
     vscode.commands.registerCommand('ma3.bridgeStatus', () => {
       const target = activeTarget();
       const st = bridge.status(bridgeDirFor(target));
       const which = target === 'ma2' ? 'LuaBridge (grandMA2)' : 'LuaBridge';
-      vscode.window.showInformationMessage(st.running ? `${which} running (heartbeat ${st.ageS}s ago).` : `${which} not running. ${st.reason || `Last heartbeat ${st.ageS}s ago.`}`);
+      if (st.running) return vscode.window.showInformationMessage(`Connected. ${which} running (last sign of life ${st.ageS}s ago).`);
+      const seen = st.ageS === undefined ? 'It has not run on this computer yet.' : 'It ran before and has stopped; loading a show stops it.';
+      return offerConnect(`Not connected: ${which} not running. ${seen}`);
     }),
     vscode.commands.registerCommand('ma3.bridgeReset', async () => {
       try {
@@ -958,6 +1141,25 @@ function activate(context) {
   };
   let treeTarget = 'ma3';
   const ma2Lua = (addr) => `gma.show.getobj.handle("${addr}")`;
+  // No console bridge: browse the bundled tree instead (one sample per class path).
+  const offlineNodes = (target, path) => {
+    const rows = offlineChildren(target, path);
+    treeView.description = `${target === 'ma2' ? 'grandMA2' : 'grandMA3'} (offline: bundled data)`;
+    return rows.map((c) => {
+      const item = new vscode.TreeItem(c.name, c.count > 0 ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
+      item.description = c.cls === c.name ? c.addr : `${c.cls} ${c.addr}`.trim();
+      const sch = target === 'ma2' ? props.ma2Props(c.cls) : props.ma3Props(c.cls);
+      const where = target === 'ma2' ? c.addr : '`' + c.lua + '`' + extraMd(c.lua);
+      item.tooltip = new vscode.MarkdownString(`${c.name}\n\n${where}\n\n${props.propsMarkdown(c.cls, sch, 25)}\n\n_Bundled data: start the LuaBridge for the live tree._`);
+      item.contextValue = 'ma3object';
+      const node = { item, path: path.concat(c.index), addr: c.addr, cls: c.cls, offline: true };
+      if (target === 'ma2') {
+        node.target = 'ma2';
+        node.parts = String(c.addr).split('.');
+      }
+      return node;
+    });
+  };
   const objectTree = {
     onDidChangeTreeData: treeChanged.event,
     getTreeItem: (el) => el.item,
@@ -993,26 +1195,6 @@ function activate(context) {
         const r = await bridge.run(bridgeDir(), listLua(path), cfg().get('bridge.timeout'));
         if (!r.ok) throw new Error(String(r.error).split('\n')[0]);
         treeView.description = 'grandMA3';
-
-  // No console bridge: browse the bundled tree instead (one sample per class path).
-  const offlineNodes = (target, path) => {
-    const rows = offlineChildren(target, path);
-    treeView.description = `${target === 'ma2' ? 'grandMA2' : 'grandMA3'} (offline: bundled data)`;
-    return rows.map((c) => {
-      const item = new vscode.TreeItem(c.name, c.count > 0 ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
-      item.description = c.cls === c.name ? c.addr : `${c.cls} ${c.addr}`.trim();
-      const sch = target === 'ma2' ? props.ma2Props(c.cls) : props.ma3Props(c.cls);
-      const where = target === 'ma2' ? c.addr : '`' + c.lua + '`' + extraMd(c.lua);
-      item.tooltip = new vscode.MarkdownString(`${c.name}\n\n${where}\n\n${props.propsMarkdown(c.cls, sch, 25)}\n\n_Bundled data: start the LuaBridge for the live tree._`);
-      item.contextValue = 'ma3object';
-      const node = { item, path: path.concat(c.index), addr: c.addr, cls: c.cls, offline: true };
-      if (target === 'ma2') {
-        node.target = 'ma2';
-        node.parts = String(c.addr).split('.');
-      }
-      return node;
-    });
-  };
         const { total, items } = parseList(r.returns);
         const nodes = items.map((c) => {
           const item = new vscode.TreeItem(c.name, c.count > 0 ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
@@ -1380,6 +1562,61 @@ function activate(context) {
       return null;
     }
   }
+  // The Connect page (lib/connectPanel.js): copies the LuaBridge files, shows the two lines to paste, watches for the bridge.
+  let connectPage = null;
+  function openConnect(target) {
+    if (connectPage) connectPage.dispose();
+    const ma2 = target === 'ma2';
+    const dest = ma2 ? ma2PluginsFolder() : pluginsFolder();
+    const which = ma2 ? 'grandMA2' : 'grandMA3';
+    let slot = cfg().get('bridge.slot') || 99;
+    let problem = '';
+    try {
+      // The library folder comes with onPC; making it up here would hide that onPC is missing.
+      if (!dest || !fs.existsSync(dest)) {
+        const base = dest && !ma2 ? path.resolve(dest, '..', '..', '..') : '';
+        if (!base || !fs.existsSync(base)) throw new Error(`${which} onPC was not found on this computer. Install it, or set its plugins folder in the settings (${ma2 ? 'ma3.ma2.pluginsPath' : 'ma3.pluginsPath'}).`);
+        fs.mkdirSync(dest, { recursive: true });
+      }
+      for (const n of ma2 ? ['LuaBridge_MA2.lua', 'LuaBridge_MA2.xml'] : ['LuaBridge.lua', 'LuaBridge.xml']) fs.copyFileSync(path.join(context.extensionPath, 'bridge', n), path.join(dest, n));
+      if (ma2) warnCollisions(dest, 'LuaBridge_MA2');
+    } catch (err) {
+      problem = /onPC was not found/.test(err.message) ? err.message : `The LuaBridge files could not be copied: ${err.message}`;
+    }
+    // The commands act on the file that was open before this page took the focus.
+    const editor = vscode.window.activeTextEditor;
+    const panel = vscode.window.createWebviewPanel('ma3.connectPage', `Connect to ${which}`, vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: true });
+    connectPage = panel;
+    const state = () => ({ type: 'state', running: bridge.status(bridgeDirFor(target)).running, problem, commands: bridgeCommands(target, slot) });
+    let last = '';
+    const post = (force) => {
+      const s = state();
+      const key = JSON.stringify(s);
+      if (force || key !== last) panel.webview.postMessage(s);
+      last = key;
+    };
+    const timer = setInterval(() => post(false), 1000);
+    panel.onDidDispose(() => {
+      clearInterval(timer);
+      if (connectPage === panel) connectPage = null;
+    }, null, context.subscriptions);
+    panel.webview.onDidReceiveMessage(async (m) => {
+      if (!m || typeof m.cmd !== 'string') return;
+      if (m.cmd === 'ready') return post(true);
+      if (m.cmd === 'slot') {
+        if (/^[1-9]\d{0,4}$/.test(String(m.slot))) slot = Number(m.slot);
+        return post(true);
+      }
+      if (m.cmd === 'copy') return vscode.env.clipboard.writeText(state().commands[m.which === 1 ? 1 : 0]);
+      if (m.cmd === 'auto') return vscode.commands.executeCommand('ma3.installBridge', { target, slot, osc: !ma2 });
+      if (m.cmd === 'run') {
+        if (editor) await vscode.window.showTextDocument(editor.document, editor.viewColumn);
+        return vscode.commands.executeCommand('ma3.runOnConsole');
+      }
+    });
+    panel.webview.html = connectHtml(require('crypto').randomBytes(16).toString('hex'), target, slot);
+    return panel;
+  }
   let monitor = null;
   const stopMonitor = () => {
     if (monitor) monitor.close();
@@ -1448,7 +1685,10 @@ function activate(context) {
       vscode.window.setStatusBarMessage('Console monitor stopped', 3000);
     }),
     // Copies the LuaBridge plugin into the plugins folder and, on grandMA2, imports and starts it over Telnet.
+    // Without options it opens the Connect page, which needs neither OSC nor Telnet. {auto: true}, a slot or osc runs the automatic way.
     vscode.commands.registerCommand('ma3.installBridge', async (opts = {}) => {
+      if (!opts.auto && !opts.slot && !opts.osc) return openConnect(opts.target || lastTarget());
+      if (opts.auto && !opts.target) opts.target = lastTarget();
       const ma2 = (opts.target || activeTarget()) === 'ma2';
       const names = ma2 ? ['LuaBridge_MA2.lua', 'LuaBridge_MA2.xml'] : ['LuaBridge.lua', 'LuaBridge.xml'];
       const dest = ma2 ? ma2PluginsFolder() : pluginsFolder();
@@ -1465,7 +1705,7 @@ function activate(context) {
           return true;
         }
         // grandMA3 has no Telnet; OSC can import and start the plugin if OSC command input is already on.
-        const pick = opts.osc ? 'Import over OSC' : await vscode.window.showInformationMessage(`LuaBridge copied to ${dest}. Import and start it over OSC (needs OSC command input already on), or do it by hand from the plugin pool?`, 'Import over OSC', 'By hand');
+        const pick = opts.osc || opts.auto ? 'Import over OSC' : await vscode.window.showInformationMessage(`LuaBridge copied to ${dest}. Import and start it over OSC (needs OSC command input already on), or do it by hand from the plugin pool?`, 'Import over OSC', 'By hand');
         if (pick !== 'Import over OSC') return null;
         const slot = opts.slot || (await vscode.window.showInputBox({ prompt: 'Plugin pool slot to import LuaBridge into (overwrites that slot)', value: String(cfg().get('bridge.slot') || 99), validateInput: (v) => (/^\d+$/.test(v) ? null : 'A slot number') }));
         if (!slot) return null;
@@ -1478,7 +1718,7 @@ function activate(context) {
           }
           await new Promise((r) => setTimeout(r, 500));
         }
-        vscode.window.showWarningMessage('Commands sent, but no LuaBridge heartbeat yet. OSC gives no confirmation: check that OSC command input is on (Enable OSC Command Input on Console needs the bridge, so enable it by hand the first time) and look in the plugin pool.');
+        vscode.window.showWarningMessage('The commands were sent, but the LuaBridge did not start. OSC command input is probably off on the console. Paste the two lines of the Connect page into its command line instead.');
         return false;
       }
       // Importing again would restart the bridge (and, with a stray backup file around, add duplicates), so leave a running one alone.
@@ -1499,7 +1739,7 @@ function activate(context) {
         }
         await new Promise((r) => setTimeout(r, 500));
       }
-      vscode.window.showWarningMessage('Imported and started, but no LuaBridge heartbeat yet. Check the plugin in the pool and the System Monitor.');
+      vscode.window.showWarningMessage('The LuaBridge was imported but has not started. Look at the plugin in the pool and at the System Monitor.');
       return false;
     })
   );
@@ -1580,6 +1820,43 @@ function activate(context) {
       return oscConsole(() => oscSetupLua(), 'OSC setup');
     }),
     vscode.commands.registerCommand('ma3.osc.disable', () => oscConsole(oscDisableLua, 'Disabling OSC'))
+  );
+
+  // ---- Start Here view
+  const startChanged = new vscode.EventEmitter();
+  const startState = () => {
+    const ed = vscode.window.activeTextEditor;
+    const manifest = ed ? pluginManifest(ed.document.fileName) : null;
+    const target = manifest ? (manifestIsMa2(manifest) ? 'ma2' : 'ma3') : lastTarget();
+    return { target, running: bridge.status(bridgeDirFor(target)).running, plugin: manifest ? path.basename(manifest, path.extname(manifest)) : '', lua: !!ed && ed.document.languageId === 'lua' };
+  };
+  let startKey = '';
+  const refreshStart = () => {
+    const key = JSON.stringify(startState());
+    if (key !== startKey) startChanged.fire();
+    startKey = key;
+  };
+  const startTimer = setInterval(refreshStart, 3000);
+  context.subscriptions.push(
+    startChanged,
+    { dispose: () => clearInterval(startTimer) },
+    vscode.window.onDidChangeActiveTextEditor(refreshStart),
+    vscode.window.createTreeView('ma3.start', {
+      treeDataProvider: {
+        onDidChangeTreeData: startChanged.event,
+        getChildren: (el) => (el ? el.children || [] : startItems(startState())),
+        getTreeItem: (el) => {
+          const item = new vscode.TreeItem(el.label, el.children ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
+          if (el.children) return item;
+          item.iconPath = new vscode.ThemeIcon(el.icon);
+          item.description = el.description;
+          item.tooltip = el.tooltip;
+          item.command = { command: el.command, title: el.label };
+          return item;
+        },
+      },
+    }),
+    vscode.commands.registerCommand('ma3.beer', () => vscode.env.openExternal(vscode.Uri.parse(BEER_URL)))
   );
 
   // ---- definitions for the Lua language server (sumneko.lua): known globals, typed parameters, `Obj:` methods
@@ -1868,7 +2145,7 @@ function activate(context) {
     // grandMA2: compares the curated gma.* list with what the console really has.
     vscode.commands.registerCommand('ma3.checkMa2Api', async () => {
       const dir = bridgeDirFor('ma2');
-      if (!bridge.status(dir).running) return vscode.window.showWarningMessage('The LuaBridge_MA2 plugin must be running on the grandMA2 console. Use Install LuaBridge on Console.');
+      if (!bridge.status(dir).running) return vscode.window.showWarningMessage('The LuaBridge_MA2 plugin must be running on the grandMA2 console. Use Connect Step by Step (Install the LuaBridge).');
       try {
         const r = await bridge.run(dir, ma2WalkLua(), 10);
         if (!r.ok) throw new Error(String(r.error).split('\n')[0]);

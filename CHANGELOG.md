@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.0
+
+Easier for people writing their first plugin, and a proper way to release one.
+
+- **Run starts your plugin.** Before, running a plugin file only loaded it, so nothing visible happened. Now its main function starts, exactly as it is in the editor, without importing it. Pop-ups appear on the console, and errors are marked on the line of the plugin file. There is a play button at the top right of the editor. Selected lines run as before.
+- **Run Plugin with an Argument** does what `Plugin 1 "some text"` does on the console.
+- **Connect Step by Step**: two lines to paste into the console, and the page says when it is connected. OSC and Telnet are no longer needed to start. (On grandMA3, installing the LuaBridge asked for OSC, and switching OSC on asked for the LuaBridge.)
+- **Start Here** view in the Explorer: the everyday actions, in the order you use them. The other grandMA views start collapsed.
+- **Errors in plain words**: the output panel says what the common Lua errors mean and what to check.
+- **Starter plugins**: blank, ask a question, go through the selected fixtures (grandMA3) or ask for a number (grandMA2), with comments.
+- **Create Manifest for This Lua File** makes a plugin out of a Lua file you already have.
+- **Release Plugin** replaces Bump Version and Package Plugin: it lists problems first, sets one version everywhere, puts it in the zip and folder name, and adds your README, licence and changelog.
+- **Send Plugin to Console and Start It** (was Deploy and Reload) asks for the pool number once per plugin instead of pointing at a setting.
+- New check (grandMA3): a `Label` without a name, or with a command word or a bare variable as its name, opens a dialog on the console that stops all Lua until someone closes it.
+- Messages that stopped at "open a folder" or "no manifest" now have a button that fixes it.
+- Settings are grouped, with the basic ones first. Several commands have plainer names.
+- Fixed: the object browser showed an error instead of the bundled tree when no console was connected (since 0.4.4).
+- Fixed: the grandMA2 starter named its parameters in the wrong order; the argument comes first.
+- Fixed: Copy Import Command gave the grandMA3 command for grandMA2 plugins.
+
 ## 0.4.10
 
 - **Hot reload now works** (`ma3.deployOnSaveReload`, off by default): with deploy on save, a pool slot in `ma3.deployAndRun.slot` and the LuaBridge running, each save re-imports and starts the plugin on the console. In 0.4.8 the setting was named `ma3.deployOnSave.reload`, which VS Code could never read because `ma3.deployOnSave` is itself a setting; it is renamed. Tested live on grandMA2 onPC.

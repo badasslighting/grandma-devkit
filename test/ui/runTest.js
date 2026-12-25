@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+// Usage: node test/ui/runTest.js (VSCODE_EXE picks another VS Code, as CI does)
 const exe = process.env.VSCODE_EXE || path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Microsoft VS Code', 'Code.exe');
 if (!fs.existsSync(exe)) {
   console.error(`VS Code not found at ${exe} (set VSCODE_EXE).`);
@@ -29,6 +30,7 @@ const r = spawnSync(
     '--disable-workspace-trust',
     '--skip-welcome',
     '--skip-release-notes',
+    ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-gpu'] : []), // CI containers have no sandbox helper
   ],
   { env, stdio: 'inherit', timeout: 120000 }
 );
